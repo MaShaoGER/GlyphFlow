@@ -11,13 +11,14 @@
 #include <cmath>
 #include <new>
 namespace {
-static_assert(GF_VERSION==PF_VERSION(0,2,0,PF_Stage_DEVELOP,1));
+static_assert(GF_VERSION==PF_VERSION(0,3,0,PF_Stage_DEVELOP,1));
 static_assert(GF_OUT_FLAGS==(PF_OutFlag_DEEP_COLOR_AWARE|PF_OutFlag_NON_PARAM_VARY));
 static_assert(GF_OUT_FLAGS2==(PF_OutFlag2_SUPPORTS_SMART_RENDER|PF_OutFlag2_FLOAT_COLOR_AWARE|PF_OutFlag2_SUPPORTS_THREADED_RENDERING|PF_OutFlag2_REVEALS_ZERO_ALPHA));
 enum Id { INPUT, GRID,COLS,ROWS,GAP,CENTER,AREA_W,AREA_H,GRID_END,
  FLOW,MODE,FOCUS,STRENGTH,SEED,DENSITY,SCALE,SPEED,PHASE,LOOP,PERIOD,FLOW_END,
  PALETTE,BLUE,RED,WHITE,CYAN,PAL_END,DRIVE,TRANSPARENT_BG,
- LAYERS,MAP_LAYER,CHANNEL,INFLUENCE,COLOR_MIX,ATLAS_LAYER,LAYERS_END,COUNT };
+ LAYERS,MAP_LAYER,CHANNEL,INFLUENCE,COLOR_MIX,ATLAS_LAYER,LAYERS_END,
+ INPUT_GROUP,SOURCE,THRESHOLD,INVERT,BLEND,PREVIEW,INPUT_END,COUNT };
 PF_Err setup(PF_InData* in_data,PF_OutData* out_data){
     PF_ParamDef def;
 #define RESET() std::memset(&def,0,sizeof(def))
@@ -57,6 +58,13 @@ PF_Err setup(PF_InData* in_data,PF_OutData* out_data){
     NUM("颜色混合 (%)",0,100,0,COLOR_MIX);
     RESET();PF_ADD_LAYER("符号图集 2×2",PF_LayerDefault_NONE,ATLAS_LAYER);
     RESET();PF_END_TOPIC(LAYERS_END);
+    RESET();PF_ADD_TOPIC("输入与明暗分段",INPUT_GROUP);
+    RESET();PF_ADD_POPUP("驱动来源",5,1,"自动（外部或内置）|当前图层|内置流场|混合（当前与内置）|外部图层分段",SOURCE);
+    NUM("亮度阈值 (%)",0,100,20,THRESHOLD);
+    RESET();PF_ADD_CHECKBOX("亮度反转","",0,0,INVERT);
+    NUM("混合时输入占比 (%)",0,100,50,BLEND);
+    RESET();PF_ADD_CHECKBOX("输入预览","",0,0,PREVIEW);
+    RESET();PF_END_TOPIC(INPUT_END);
     out_data->num_params=COUNT;
     return PF_Err_NONE;
 }
@@ -103,6 +111,8 @@ struct Source {
 
 struct Snapshot{
     Source map,atlas;
+    int mapId=MAP_LAYER;
+    bool preview=false;
     gf::Settings s;
     int w,h;
     float dx,dy;
@@ -118,6 +128,14 @@ Snapshot snapshot(PF_InData* in_data, PF_ParamDef** p){
     auto val=[&](int i){return float(p[i]->u.fs_d.value);};
     s.channel=p[CHANNEL]->u.pd.value;
     s.influence=val(INFLUENCE)/100;s.colorMix=val(COLOR_MIX)/100;
+    const int source=p[SOURCE]->u.pd.value;
+    if(source==2||source==4)b.mapId=INPUT;
+    if(source==3)b.mapId=-1;
+    s.bands=(source==2||source==4||source==5);
+    s.threshold=val(THRESHOLD)/100;
+    s.invert=p[INVERT]->u.bd.value;
+    if(s.bands)s.influence=source==4?val(BLEND)/100:1.f;
+    b.preview=p[PREVIEW]->u.bd.value;
     s.cols=p[COLS]->u.sd.value;s.rows=p[ROWS]->u.sd.value;s.seed=p[SEED]->u.sd.value;
     s.mode=p[MODE]->u.pd.value;
     s.gap=val(GAP)/100;s.areaW=val(AREA_W)/100;s.areaH=val(AREA_H)/100;
@@ -138,7 +156,7 @@ PF_Err pre(PF_InData* in_data,PF_PreRenderExtra* ex){
     PF_ParamDef defs[COUNT]={};PF_ParamDef* p[COUNT]={};
     // Copy values immediately. No handles or layer streams are retained.
     for(int i=1;i<COUNT;i++){
-        if(i==GRID||i==GRID_END||i==FLOW||i==FLOW_END||i==PALETTE||i==PAL_END||i==LAYERS||i==LAYERS_END||i==MAP_LAYER||i==ATLAS_LAYER)continue;
+        if(i==INPUT_GROUP||i==INPUT_END||i==GRID||i==GRID_END||i==FLOW||i==FLOW_END||i==PALETTE||i==PAL_END||i==LAYERS||i==LAYERS_END||i==MAP_LAYER||i==ATLAS_LAYER)continue;
         PF_ParamDef param{};
         PF_Err e=PF_CHECKOUT_PARAM(in_data,i,in_data->current_time,in_data->time_step,in_data->time_scale,&param);
         if(e)return e;
@@ -146,15 +164,20 @@ PF_Err pre(PF_InData* in_data,PF_PreRenderExtra* ex){
         e=PF_CHECKIN_PARAM(in_data,&param);if(e)return e;
     }
     auto state=snapshot(in_data,p);
-    for(int id:{MAP_LAYER,ATLAS_LAYER}){
+    for(int id:{state.mapId,int(ATLAS_LAYER)}){
+        if(id<0)continue;
         PF_RenderRequest req=ex->input->output_request;
         req.rect={0,0,30000,30000};
+        if(id==INPUT){
+            req.rect.right=A_long(std::ceil(state.w/state.dx));
+            req.rect.bottom=A_long(std::ceil(state.h/state.dy));
+        }
         req.channel_mask=PF_ChannelMask_ARGB;
         PF_CheckoutResult result{};
         auto e=ex->cb->checkout_layer(in_data->effect_ref,id,id,&req,in_data->current_time,
             in_data->time_step,in_data->time_scale,&result);
         if(e)return e;
-        auto& src=id==MAP_LAYER?state.map:state.atlas;
+        auto& src=id==ATLAS_LAYER?state.atlas:state.map;
         src.width=int(std::ceil(result.ref_width/state.dx));
         src.height=int(std::ceil(result.ref_height/state.dy));
         src.atlas=id==ATLAS_LAYER;
@@ -182,7 +205,10 @@ PF_Err paint(PF_InData* in_data,PF_EffectWorld* out,const Snapshot& b,bool smart
         if(!(y%64)){PF_Err e=PF_ABORT(in_data);if(e)return e;}
         auto row=reinterpret_cast<Pixel*>(reinterpret_cast<char*>(out->data)+std::ptrdiff_t(y)*out->rowbytes);
         for(int x=0;x<out->width;x++){
-            auto v=frame.pixel((ox+x+.5f)*b.dx,(oy+y+.5f)*b.dy,std::max(b.dx,b.dy));
+            const float px=(ox+x+.5f)*b.dx, py=(oy+y+.5f)*b.dy;
+            auto v=b.preview&&b.s.map.sample
+                ? b.s.map.sample(b.s.map.context,px/b.w,py/b.h)
+                : frame.pixel(px,py,std::max(b.dx,b.dy));
             row[x].red=convert(v.r);row[x].green=convert(v.g);
             row[x].blue=convert(v.b);row[x].alpha=convert(v.a);
         }
@@ -198,7 +224,7 @@ PF_Err render(PF_InData* in_data,PF_EffectWorld* out,const Snapshot& b,int depth
 extern "C" __attribute__((visibility("default"))) PF_Err EffectMain(PF_Cmd cmd,PF_InData* in_data,PF_OutData* out_data,PF_ParamDef* params[],PF_LayerDef* output,void* extra){
     try{
         switch(cmd){
-        case PF_Cmd_ABOUT:std::snprintf(out_data->return_msg,sizeof(out_data->return_msg),"GlyphFlow 0.2.0 / 符号流场");break;
+        case PF_Cmd_ABOUT:std::snprintf(out_data->return_msg,sizeof(out_data->return_msg),"GlyphFlow 0.3.0 / 符号流场");break;
         case PF_Cmd_GLOBAL_SETUP:out_data->my_version=GF_VERSION;out_data->out_flags=GF_OUT_FLAGS;out_data->out_flags2=GF_OUT_FLAGS2;break;
         case PF_Cmd_PARAMS_SETUP:return setup(in_data,out_data);
         case PF_Cmd_SMART_PRE_RENDER:return pre(in_data,static_cast<PF_PreRenderExtra*>(extra));
@@ -207,8 +233,9 @@ extern "C" __attribute__((visibility("default"))) PF_Err EffectMain(PF_Cmd cmd,P
             auto b=static_cast<const Snapshot*>(ex->input->pre_render_data);
             if(!b)return PF_Err_INTERNAL_STRUCT_DAMAGED;
             Snapshot state=*b;
-            for(int id:{MAP_LAYER,ATLAS_LAYER}){
-                auto& src=id==MAP_LAYER?state.map:state.atlas;
+            for(int id:{state.mapId,int(ATLAS_LAYER)}){
+                if(id<0)continue;
+                auto& src=id==ATLAS_LAYER?state.atlas:state.map;
                 if(!src.width||!src.height)continue;
                 PF_EffectWorld* layer=nullptr;
                 auto err=ex->cb->checkout_layer_pixels(in_data->effect_ref,id,&layer);
@@ -228,7 +255,12 @@ extern "C" __attribute__((visibility("default"))) PF_Err EffectMain(PF_Cmd cmd,P
             PF_ParamDef sources[2]{};
             PF_Err err=PF_Err_NONE;
             int count=0;
+            if(b.mapId==INPUT){
+                auto& w=params[INPUT]->u.ld;
+                b.map={&w,int(w.width),int(w.height),false};
+            }
             for(int id:{MAP_LAYER,ATLAS_LAYER}){
+                if(id==MAP_LAYER&&b.mapId!=MAP_LAYER)continue;
                 auto& def=sources[count];
                 err=PF_CHECKOUT_PARAM(in_data,id,in_data->current_time,in_data->time_step,in_data->time_scale,&def);
                 if(err)break;
@@ -239,7 +271,7 @@ extern "C" __attribute__((visibility("default"))) PF_Err EffectMain(PF_Cmd cmd,P
             }
             b.s.map=b.map.image(depth);b.s.atlas=b.atlas.image(depth);
             if(!err)err=render(in_data,output,b,depth,false);
-            while(count>0)PF_CHECKIN_PARAM(in_data,&sources[--count]);
+            while(count>0){--count;PF_CHECKIN_PARAM(in_data,&sources[count]);}
             return err;
         }
         default:break;

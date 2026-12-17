@@ -1,5 +1,5 @@
 #define GF_DISPLAY_NAME "GlyphFlow"
 #define GF_CATEGORY "图案生成"
-#define GF_VERSION 65537
+#define GF_VERSION 98305
 #define GF_OUT_FLAGS 33554436
 #define GF_OUT_FLAGS2 134222976

@@ -236,5 +236,97 @@ int main() {
         check(equal(atlas.pixel(x + edgeOffset, y + edgeOffset, 1), expected),
               "Glyph lower right does not cross into another quadrant");
     });
+
+    control = settings;
+    control.bands = true;
+    control.atlas = {tiles, quadrantImage};
+    control.channel = 3;
+    const auto checkBand = [&](float level, bool invert, gf::RGBA expected) {
+        const gf::RGBA pixel{level, level, level, 1};
+        control.invert = invert;
+        control.map = {&pixel, solidImage};
+        const gf::Frame frame(control, width, height, 1.25);
+        eachCell([&](float x, float y) {
+            check(equal(frame.pixel(x, y, 1), expected), "Brightness selects the expected atlas tile");
+        });
+    };
+    checkBand(0.f, false, clear);
+    checkBand(std::nextafter(.2f, 0.f), false, clear);
+    checkBand(.2f, false, tiles[3]);
+    checkBand(std::nextafter(.4f, 0.f), false, tiles[3]);
+    checkBand(.4f, false, tiles[0]);
+    checkBand(.6f, false, tiles[1]);
+    checkBand(.8f, false, tiles[2]);
+    checkBand(1.f, false, tiles[2]);
+    checkBand(std::nextafter(.8f, 1.f), true, clear);
+    checkBand(.8f, true, tiles[3]);
+    checkBand(.6f, true, tiles[0]);
+    checkBand(.4f, true, tiles[1]);
+    checkBand(.2f, true, tiles[2]);
+    control.threshold = .5f;
+    checkBand(.4f, false, clear);
+    checkBand(.5f, false, tiles[3]);
+    checkBand(.625f, false, tiles[0]);
+    checkBand(.75f, false, tiles[1]);
+    checkBand(.875f, false, tiles[2]);
+    control.threshold = 0;
+    checkBand(0.f, false, tiles[3]);
+    control.threshold = 1;
+    checkBand(std::nextafter(1.f, 0.f), false, clear);
+    checkBand(1.f, false, tiles[2]);
+
+    control.threshold = settings.threshold;
+    control.map = {};
+    check(differences(atlas, gf::Frame(control, width, height, 1.25)) == 0,
+          "Bands without an image preserve the old field");
+    const gf::RGBA dimWhite{.1f, .1f, .1f, .1f};
+    control.map = {&dimWhite, solidImage};
+    const gf::Frame dimBands(control, width, height, 1.25);
+    eachCell([&](float x, float y) {
+        check(equal(dimBands.pixel(x, y, 1), clear), "Band luminance remains premultiplied");
+    });
+    control.map = {&mapColor, solidImage};
+    control.colorMix = 1;
+    const gf::Frame tintedBands(control, width, height, 1.25);
+    gf::Settings drawn = control;
+    drawn.atlas = {};
+    const gf::Frame drawnBands(drawn, width, height, 1.25);
+    eachCell([&](float x, float y) {
+        check(equal(tintedBands.pixel(x, y, 1), {.25f, .5f, .75f, 1}),
+              "Bands use straight RGB for atlas tinting");
+        check(equal(drawnBands.pixel(x, y, .1f), {.25f, .5f, .75f, 1}) &&
+              equal(drawnBands.pixel(x + .32f * pitch, y, 1), clear),
+              "Bands select and tint the built-in cyan glyph");
+    });
+
+    control.colorMix = 0;
+    control.map = {nullptr, gradientImage};
+    const gf::Frame fullBands(control, width, height, 1.25);
+    eachCell([&](float x, float y) {
+        const float light = x / width;
+        const auto expected = light < .2f ? clear : light < .4f ? tiles[3] :
+                              light < .6f ? tiles[0] : light < .8f ? tiles[1] : tiles[2];
+        check(equal(fullBands.pixel(x, y, 1), expected), "Bands sample brightness at the cell center");
+    });
+    gf::Settings animated = control;
+    animated.seed = 17;
+    animated.mode = 5;
+    animated.speed = 4;
+    animated.phase = 3;
+    animated.scale = 2;
+    animated.drive = 1;
+    animated.density = .1f;
+    check(differences(fullBands, gf::Frame(animated, width, height, 18.75)) == 0,
+          "Full band influence ignores time and procedural settings");
+    control.influence = 0;
+    check(differences(atlas, gf::Frame(control, width, height, 1.25)) == 0,
+          "Zero band influence preserves the old field exactly");
+    control.influence = .00001f;
+    check(differences(atlas, gf::Frame(control, width, height, 1.25)) == 0,
+          "Near-zero band influence starts close to the old field");
+    control.influence = .5f;
+    const gf::Frame mixedBands(control, width, height, 1.25);
+    check(differences(atlas, mixedBands) > 0 && differences(fullBands, mixedBands) > 0,
+          "Intermediate band influence combines the old field and the map");
     std::cout << "GlyphFlow core checks passed\n";
 }

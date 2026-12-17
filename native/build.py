@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(test)
 run('clang++',*flags,'-bundle','-fvisibility=hidden',*['-I'+str(i) for i in dirs],'Plugin.cpp','-o',c/'MacOS/GlyphFlow')
 run('Rez','-d','SystemSevenOrLater=1','-d','__MACH__=1','-d','AE_OS_MAC=1','-arch','arm64','-useDF','-script','Roman',*[a for i in dirs for a in ('-i',i)],'GlyphFlow.r','-o',c/'Resources/GlyphFlow.rsrc')
-(c/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='GlyphFlow',CFBundleIdentifier='com.mashao.GlyphFlow',CFBundleName='GlyphFlow',CFBundlePackageType='eFKT',CFBundleSignature='FXTC',CFBundleVersion='0.2.0',CFBundleShortVersionString='0.2.0')))
+(c/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='GlyphFlow',CFBundleIdentifier='com.mashao.GlyphFlow',CFBundleName='GlyphFlow',CFBundlePackageType='eFKT',CFBundleSignature='FXTC',CFBundleVersion='0.3.0',CFBundleShortVersionString='0.3.0')))
 run('codesign','--force','--sign','-',bundle)
 run('codesign','--verify','--strict',bundle)
 print(bundle)

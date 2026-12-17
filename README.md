@@ -2,7 +2,7 @@
 
 给 After Effects 做的原生符号矩阵效果。把它加到一个纯色层上，圆环、条纹、方块和小叉就会在固定网格里成片流动。选一个文字预合成，给「分布影响」打两个关键帧，符号就能从自由流动逐渐聚成字形。
 
-**v0.2.0 · 个人实验项目**　Apple Silicon / macOS 14+ 构建目标，已在本机 AE 2026 验证。CPU SmartFX，独立运行，无需 DynamicFX。仓库提供源码和可重建示例的 JSX。
+**v0.3.0 · 个人实验项目**　Apple Silicon / macOS 14+ 构建目标，已在本机 AE 2026 验证。CPU SmartFX，独立运行，无需 DynamicFX。仓库提供源码和可重建示例的 JSX。
 
 ![四种图层驱动效果，从左到右为文字 Alpha、颜色、亮度和自定义符号图集](GlyphFlow-Layers.png)
 
@@ -21,6 +21,14 @@ python3 native/build.py
 c++ -std=c++17 -O3 -ffp-contract=off native/test.cpp -o glyphflow-test
 ./glyphflow-test
 ```
+
+## 一层就能做的分形杂色
+
+![左侧为分形杂色，右侧为同一图层上 GlyphFlow 的分段输出](GlyphFlow-Noise.png)
+
+运行 [NoiseDemo.jsx](native/NoiseDemo.jsx) 创建 5 秒竖版示例。一个纯色层上先添加「分形杂色」，再添加 GlyphFlow。在 GlyphFlow 的「输入与明暗分段」中将「驱动来源」改为「当前图层」，无需选择外部图层。按 U 可看到示例仅为分形杂色的演化打了关键帧。
+
+默认从暗到亮依次为空白、青叉、蓝环、红条、白块。打开「输入预览」可以看前面效果的原始输出，关闭后就能看到符号。需要与内置场共同作用时选「混合（当前与内置）」，提高「混合时输入占比」会让轮廓更贴近输入。
 
 ## 试试图层驱动
 

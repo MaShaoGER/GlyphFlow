@@ -32,6 +32,8 @@ struct Settings {
     Image map, atlas;
     int channel = 1;
     float influence = 1, colorMix = 0;
+    bool bands = false, invert = false;
+    float threshold = .2f;
 };
 
 namespace detail {
@@ -88,14 +90,37 @@ public:
         const float pointX = settings.cx * fullWidth;
         const float pointY = settings.cy * fullHeight;
         const float pointScale = 1.f / std::max(1, std::min(fullWidth, fullHeight));
-        const float mapInfluence = settings.channel == 3 ? 0.f
+        const float mapInfluence = !settings.bands && settings.channel == 3 ? 0.f
                                   : std::clamp(settings.influence, 0.f, 1.f);
+        const bool useBands = settings.bands && settings.map.sample && mapInfluence > 0;
+        const float threshold = std::clamp(settings.threshold, 0.f, 1.f);
         const float colorMix = std::clamp(settings.colorMix, 0.f, 1.f);
         const bool useMap = settings.map.sample && (mapInfluence > 0 || colorMix > 0);
         if (useMap && colorMix > 0) tints_.resize(cells_.size());
 
         for (int y = 0; y < rows_; ++y) {
             for (int x = 0; x < cols_; ++x) {
+                const std::size_t index = static_cast<std::size_t>(y) * cols_ + x;
+                RGBA mapPixel{};
+                if (useMap) {
+                    const float cellX = centerX_ + (x + .5f - .5f * cols_) * pitch_;
+                    const float cellY = centerY_ + (y + .5f - .5f * rows_) * pitch_;
+                    const float u = std::clamp(cellX / std::max(1, fullWidth), 0.f, 1.f);
+                    const float v = std::clamp(cellY / std::max(1, fullHeight), 0.f, 1.f);
+                    mapPixel = settings.map.sample(settings.map.context, u, v);
+                }
+                float brightness = 0;
+                if (useBands) {
+                    brightness = std::clamp(static_cast<float>(.2126 * mapPixel.r +
+                                             .7152 * mapPixel.g + .0722 * mapPixel.b), 0.f, 1.f);
+                    if (mapInfluence == 1) {
+                        setCell(index, brightnessGlyph(brightness, threshold, settings.invert),
+                                mapPixel, colorMix);
+                        continue;
+                    }
+                    if (settings.invert) brightness = 1 - brightness;
+                }
+
                 float px = ((x + .5f) / cols_ - .5f) * 4.1f * sampleScale + seedX;
                 float py = ((y + .5f) / rows_ - .5f) * 6.15f * sampleScale + seedY;
                 float bias = 0;
@@ -148,33 +173,27 @@ public:
                                  + .08f * grain;
                 float edge = mass + settings.density - 1
                            + settings.drive * (.08f + .14f * wx) + bias;
-                const std::size_t index = static_cast<std::size_t>(y) * cols_ + x;
-                RGBA mapPixel{};
-                if (useMap) {
-                    const float cellX = centerX_ + (x + .5f - .5f * cols_) * pitch_;
-                    const float cellY = centerY_ + (y + .5f - .5f * rows_) * pitch_;
-                    const float u = std::clamp(cellX / std::max(1, fullWidth), 0.f, 1.f);
-                    const float v = std::clamp(cellY / std::max(1, fullHeight), 0.f, 1.f);
-                    mapPixel = settings.map.sample(settings.map.context, u, v);
-                    if (mapInfluence > 0) {
-                        const float signal = settings.channel == 2
-                            ? .2126f * mapPixel.r + .7152f * mapPixel.g + .0722f * mapPixel.b
-                            : mapPixel.a;
-                        edge = mix(edge, mass + std::clamp(signal, 0.f, 1.f) - 1, mapInfluence);
-                    }
+                if (useMap && !useBands && mapInfluence > 0) {
+                    const float signal = settings.channel == 2
+                        ? .2126f * mapPixel.r + .7152f * mapPixel.g + .0722f * mapPixel.b
+                        : mapPixel.a;
+                    edge = mix(edge, mass + std::clamp(signal, 0.f, 1.f) - 1, mapInfluence);
                 }
-                if (edge < 0) continue;
-                const float family = field(qx * 1.48f + 31, qy * 1.48f + .27f * s)
-                                   + .28f * (grain - .5f);
-                Glyph glyph = Blue;
-                if (edge < .043f || family < .21f) glyph = Cyan;
-                else if (family < .385f) glyph = White;
-                else if (family < .59f) glyph = Red;
-                cells_[index] = glyph;
-                if (!tints_.empty() && mapPixel.a > 0) {
-                    tints_[index] = {mapPixel.r / mapPixel.a, mapPixel.g / mapPixel.a,
-                                     mapPixel.b / mapPixel.a, colorMix};
+                Glyph glyph = Empty;
+                float family = 0;
+                if (!(edge < 0)) {
+                    family = field(qx * 1.48f + 31, qy * 1.48f + .27f * s)
+                           + .28f * (grain - .5f);
+                    if (edge < .043f || family < .21f) glyph = Cyan;
+                    else if (family < .385f) glyph = White;
+                    else if (family < .59f) glyph = Red;
+                    else glyph = Blue;
                 }
+                if (useBands) {
+                    const float internal = proceduralBrightness(glyph, edge, family, threshold);
+                    glyph = brightnessGlyph(mix(internal, brightness, mapInfluence), threshold);
+                }
+                setCell(index, glyph, mapPixel, colorMix);
             }
         }
     }
@@ -245,6 +264,45 @@ public:
 
 private:
     enum Glyph : unsigned char { Blue, Red, White, Cyan, Empty };
+
+    static Glyph brightnessGlyph(float brightness, float threshold, bool invert = false) {
+        const auto reaches = [=](double fraction) {
+            const double boundary = threshold + fraction * (1.0 - threshold);
+            return invert ? brightness <= static_cast<float>(1 - boundary)
+                          : brightness >= static_cast<float>(boundary);
+        };
+        if (!reaches(0)) return Empty;
+        if (reaches(.75)) return White;
+        if (reaches(.5)) return Red;
+        if (reaches(.25)) return Blue;
+        return Cyan;
+    }
+
+    static float proceduralBrightness(Glyph glyph, float edge, float family, float threshold) {
+        if (glyph == Empty) {
+            return threshold - std::max(threshold, .01f) * std::clamp(-edge, .01f, 1.f);
+        }
+        // The existing field chooses glyphs in a different order. Place its score inside
+        // the matching band so blending starts from the procedural glyph in each cell.
+        float band;
+        float position;
+        switch (glyph) {
+            case Cyan: band = 0; position = edge / .043f; break;
+            case Blue: band = 1; position = (family - .59f) / .55f; break;
+            case Red: band = 2; position = (family - .385f) / .205f; break;
+            default: band = 3; position = (family - .21f) / .175f; break;
+        }
+        return threshold + .25f * (1 - threshold) * (band + std::clamp(position, .01f, .99f));
+    }
+
+    void setCell(std::size_t index, Glyph glyph, RGBA mapPixel, float colorMix) {
+        if (glyph == Empty) return;
+        cells_[index] = glyph;
+        if (!tints_.empty() && mapPixel.a > 0) {
+            tints_[index] = {mapPixel.r / mapPixel.a, mapPixel.g / mapPixel.a,
+                             mapPixel.b / mapPixel.a, colorMix};
+        }
+    }
 
     static float atlasCoordinate(float coordinate, bool secondHalf) {
         const float start = secondHalf ? .5f : 0.f;
