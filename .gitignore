@@ -1,0 +1,14 @@
+# Only ship native source, reproducible demos and public previews.
+/*
+!/.gitignore
+!/README.md
+!/GlyphFlow-Modes.png
+!/GlyphFlow-Layers.png
+!/native/
+/native/*
+!/native/*.h
+!/native/*.cpp
+!/native/*.jsx
+!/native/*.py
+!/native/*.r
+!/native/README.md
